@@ -985,8 +985,9 @@ public class WifiNative {
             }
             // Invoke the external callback only if the iface was not destroyed because of vendor
             // HAL crash. In case of vendor HAL crash, let the crash recovery destroy the mode
-            // managers.
-            if (mWifiVendorHal.isVendorHalReady()) {
+            // managers. A device with no vendor HAL has no HAL to crash, and it tears the STA
+            // down itself when the AP starts, so its mode managers must hear about it too.
+            if (!mWifiVendorHal.isVendorHalSupported() || mWifiVendorHal.isVendorHalReady()) {
                 iface.externalListener.onDestroyed(iface.name);
             }
         }
