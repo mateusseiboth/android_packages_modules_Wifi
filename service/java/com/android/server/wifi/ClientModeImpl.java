@@ -58,6 +58,7 @@ import android.app.BroadcastOptions;
 import android.app.admin.SecurityLog;
 import android.content.Context;
 import android.content.Intent;
+import android.database.ContentObserver;
 import android.net.CaptivePortalData;
 import android.net.ConnectivityDiagnosticsManager;
 import android.net.ConnectivityDiagnosticsManager.ConnectivityDiagnosticsCallback;
@@ -322,6 +323,12 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
     @Nullable
     private WifiNative.ConnectionCapabilities mLastConnectionCapabilities;
     private int mPowerSaveDisableRequests = 0; // mask based on @PowerSaveClientType
+    // LineageOS for PCs (#325): the "Wi-Fi power saving" switch in Settings > Wi-Fi preferences.
+    // 0 keeps the adapter out of power save on every path (Wi-Fi locks, DHCP, reconnect), whatever
+    // the power save requests say; 1, the default, is the stock behaviour.
+    @VisibleForTesting
+    static final String PC_WIFI_POWER_SAVE = "pc_wifi_power_save";
+    private final ContentObserver mPcPowerSaveObserver;
     private boolean mIsUserSelected = false;
     private boolean mCurrentConnectionDetectedCaptivePortal;
     // Overrides StatsLog disconnect reason logging for NETWORK_DISCONNECTION_EVENT with specific
@@ -911,6 +918,16 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         mOnCarrierOffloadDisabledListener = new OnCarrierOffloadDisabledListener();
         mWifiCarrierInfoManager.addOnCarrierOffloadDisabledListener(
                 mOnCarrierOffloadDisabledListener);
+
+        // A change of the switch applies at once to the connected interface.
+        mPcPowerSaveObserver = new ContentObserver(getHandler()) {
+            @Override
+            public void onChange(boolean selfChange) {
+                applyPowerSave();
+            }
+        };
+        mFacade.registerContentObserver(mContext,
+                Settings.Global.getUriFor(PC_WIFI_POWER_SAVE), false, mPcPowerSaveObserver);
 
         mWifiNetworkSelector = wifiNetworkSelector;
         mWifiInjector = wifiInjector;
@@ -1991,6 +2008,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
         mWifiConfigManager.removeOnNetworkUpdateListener(mOnNetworkUpdateListener);
         mWifiCarrierInfoManager
                 .removeOnCarrierOffloadDisabledListener(mOnCarrierOffloadDisabledListener);
+        mFacade.unregisterContentObserver(mContext, mPcPowerSaveObserver);
         if (mVcnPolicyChangeListener != null && SdkLevel.isAtLeastS()) {
             mVcnManager.removeVcnNetworkPolicyChangeListener(mVcnPolicyChangeListener);
             mVcnPolicyChangeListener = null;
@@ -2343,6 +2361,7 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
                 R.bool.config_wifiSuspendOptimizationsEnabled));
         pw.println("mSuspendOptNeedsDisabled " + mSuspendOptNeedsDisabled);
         pw.println("mPowerSaveDisableRequests " + mPowerSaveDisableRequests);
+        pw.println("isPcPowerSaveAllowed " + isPcPowerSaveAllowed());
         dumpIpClient(fd, pw, args);
         pw.println("WifiScoreReport:");
         mWifiScoreReport.dump(fd, pw, args);
@@ -3935,18 +3954,28 @@ public class ClientModeImpl extends StateMachine implements ClientMode {
             } else {
                 mPowerSaveDisableRequests |= client;
             }
-            boolean actualPs = mPowerSaveDisableRequests == 0;
-            if (mVerboseLoggingEnabled) {
-                Log.d(getTag(), "Setting power save to: " + actualPs
-                        + ", mPowerSaveDisableRequests = " + mPowerSaveDisableRequests);
-            }
-
-            mWifiNative.setPowerSave(mInterfaceName, actualPs);
+            applyPowerSave();
         } else {
             Log.e(getTag(), "Failed to setPowerSave, interfaceName is null");
             return false;
         }
         return true;
+    }
+
+    /** Sends the power save state the requests and the PC switch ask for to the driver. */
+    private void applyPowerSave() {
+        if (mInterfaceName == null) return;
+        boolean actualPs = mPowerSaveDisableRequests == 0 && isPcPowerSaveAllowed();
+        if (mVerboseLoggingEnabled) {
+            Log.d(getTag(), "Setting power save to: " + actualPs
+                    + ", mPowerSaveDisableRequests = " + mPowerSaveDisableRequests
+                    + ", isPcPowerSaveAllowed = " + isPcPowerSaveAllowed());
+        }
+        mWifiNative.setPowerSave(mInterfaceName, actualPs);
+    }
+
+    private boolean isPcPowerSaveAllowed() {
+        return mFacade.getIntegerSetting(mContext, PC_WIFI_POWER_SAVE, 1) != 0;
     }
 
     /**
