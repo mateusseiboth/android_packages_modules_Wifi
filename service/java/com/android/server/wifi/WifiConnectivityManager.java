@@ -1368,6 +1368,19 @@ public class WifiConnectivityManager {
                     0, false, false, false, false, // default values
                     WifiStatsLog.PNO_SCAN_STOPPED__FAILURE_CODE__WIFI_SCANNING_SERVICE_FAILURE);
 
+            // A request the scanner refuses (no hardware or software PNO on this device, or bad
+            // parameters) fails the same way every time. Retrying it only arms a wake alarm 2 s
+            // ahead, five times in a row, and the kernel aborts every suspend attempted while a
+            // wake alarm is less than 2 s away (alarmtimer returns -EBUSY): each retry cost a
+            // full suspend and resume of every device on a PC whose Wi-Fi dropped while it slept.
+            // The result is the same as after the fifth failure: no PNO scan until the screen
+            // turns on.
+            if (reason == WifiScanner.REASON_INVALID_REQUEST) {
+                mScanRestartCount = 0;
+                localLog("PNO scan not available (" + description + "), not retrying");
+                return;
+            }
+
             // reschedule the scan
             if (mScanRestartCount++ < MAX_SCAN_RESTART_ALLOWED) {
                 scheduleDelayedConnectivityScan(RESTART_SCAN_DELAY_MS);
